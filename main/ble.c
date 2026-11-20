@@ -69,6 +69,11 @@ static esp_bt_uuid_t remote_filter_char_uuid = {
     .uuid = {.uuid16 = ESP_GATT_HEART_RATE_MEAS },
 };
 
+static esp_bt_uuid_t remote_battery_char_uuid = {
+    .len = ESP_UUID_LEN_16,
+    .uuid = {.uuid16 = ESP_GATT_UUID_BATTERY_LEVEL },
+};
+
 static esp_bt_uuid_t notify_descr_uuid = {
     .len = ESP_UUID_LEN_16,
     .uuid = {.uuid16 = ESP_GATT_UUID_CHAR_CLIENT_CONFIG },
@@ -985,7 +990,9 @@ static void gattc_profile_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_
                 break;
             }
             ESP_LOGI(TAG, "discover service complete conn_id %d", param->dis_srvc_cmpl.conn_id);
-            esp_ble_gattc_search_service(gattc_if, param->cfg_mtu.conn_id, &remote_filter_service_uuid);
+            // Enumerate all services so both the heart rate service (0x180D)
+            // and the battery service (0x180F) are discovered.
+            esp_ble_gattc_search_service(gattc_if, param->cfg_mtu.conn_id, NULL);
             break;
         case ESP_GATTC_CFG_MTU_EVT:
             if (param->cfg_mtu.status != ESP_GATT_OK)
@@ -1005,6 +1012,13 @@ static void gattc_profile_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_
                 driver->hr_service_start_handle = param->search_res.start_handle;
                 driver->hr_service_end_handle = param->search_res.end_handle;
                 ESP_LOGI(TAG, "UUID16: %x", param->search_res.srvc_id.uuid.uuid.uuid16);
+            }
+            else if (param->search_res.srvc_id.uuid.len == ESP_UUID_LEN_16 && param->search_res.srvc_id.uuid.uuid.uuid16 == ESP_GATT_UUID_BATTERY_SERVICE_SVC)
+            {
+                ESP_LOGI(TAG, "battery service found");
+                driver->batt_server_found = true;
+                driver->batt_service_start_handle = param->search_res.start_handle;
+                driver->batt_service_end_handle = param->search_res.end_handle;
             }
             break;
         }
@@ -1077,6 +1091,43 @@ static void gattc_profile_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_
                 else
                 {
                     ESP_LOGE(TAG, "no char found");
+                }
+            }
+
+            if (driver->batt_server_found)
+            {
+                // Read the strap's battery level once per connection
+                // (Battery Service 0x180F / Battery Level 0x2A19).
+                uint16_t count = 0;
+                esp_gatt_status_t status = esp_ble_gattc_get_attr_count(gattc_if,
+                    param->search_cmpl.conn_id,
+                    ESP_GATT_DB_CHARACTERISTIC,
+                    driver->batt_service_start_handle,
+                    driver->batt_service_end_handle,
+                    0,
+                    &count);
+                if (status == ESP_GATT_OK && count > 0)
+                {
+                    esp_gattc_char_elem_t* batt_char_elem_result = (esp_gattc_char_elem_t*)malloc(sizeof(esp_gattc_char_elem_t) * count);
+                    if (batt_char_elem_result)
+                    {
+                        status = esp_ble_gattc_get_char_by_uuid(gattc_if,
+                            param->search_cmpl.conn_id,
+                            driver->batt_service_start_handle,
+                            driver->batt_service_end_handle,
+                            remote_battery_char_uuid,
+                            batt_char_elem_result,
+                            &count);
+                        if (status == ESP_GATT_OK && count > 0)
+                        {
+                            driver->batt_char_handle = batt_char_elem_result[0].char_handle;
+                            esp_ble_gattc_read_char(gattc_if,
+                                param->search_cmpl.conn_id,
+                                driver->batt_char_handle,
+                                ESP_GATT_AUTH_REQ_NONE);
+                        }
+                        free(batt_char_elem_result);
+                    }
                 }
             }
             break;
@@ -1185,6 +1236,16 @@ static void gattc_profile_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_
                 }
             }
             break;
+        case ESP_GATTC_READ_CHAR_EVT:
+            if (param->read.status == ESP_GATT_OK &&
+                param->read.handle == driver->batt_char_handle &&
+                param->read.value_len >= 1 &&
+                param->read.value[0] <= 100)
+            {
+                ESP_LOGI(TAG, "heart rate strap battery: %u%%", param->read.value[0]);
+                hrm_set_battery(driver->hrm_handle, param->read.value[0], true);
+            }
+            break;
         case ESP_GATTC_WRITE_DESCR_EVT:
             if (param->write.status != ESP_GATT_OK)
             {
@@ -1220,6 +1281,9 @@ static void gattc_profile_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_
             {
                 driver->hr_connected = false;
                 driver->hr_server_found = false;
+                driver->batt_server_found = false;
+                driver->batt_char_handle = 0;
+                hrm_set_battery(driver->hrm_handle, 0, false);
                 ESP_LOGI(TAG, "restarting hr scan...");
                 esp_ble_gap_start_scanning(30);
             }

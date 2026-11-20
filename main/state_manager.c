@@ -76,6 +76,7 @@ esp_err_t state_manager_set_component_state(state_manager_handle_t* sm_handle, u
         bool hr = (new_state & STATE_MANAGER_COMPONENT_HR) != 0;
         bool s4 = (new_state & STATE_MANAGER_COMPONENT_S4) != 0;
         bool ant = (new_state & STATE_MANAGER_COMPONENT_ANT) != 0;
+        bool alert = (new_state & STATE_MANAGER_COMPONENT_ALERT) != 0;
 
         if (hr && s4 && ant)
         {
@@ -87,7 +88,7 @@ esp_err_t state_manager_set_component_state(state_manager_handle_t* sm_handle, u
         {
             red = hr ? 128 : 0;
             green = s4 ? 128 : 0;
-            blue = ant ? 128 : 0;
+            blue = ant ? 128 : (alert ? 255 : 0);
         }
 
         if (old_state != new_state)

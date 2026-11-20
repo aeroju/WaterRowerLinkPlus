@@ -13,6 +13,7 @@
 #define TAG "hrm"
 
 static void hrm_heart_beat_task(void* param);
+static void hrm_battery_alert_task(void* param);
 
 esp_err_t hrm_init(state_manager_handle_t sm_handle, hrm_handle_t* hrm_handle)
 {
@@ -26,6 +27,7 @@ esp_err_t hrm_init(state_manager_handle_t sm_handle, hrm_handle_t* hrm_handle)
     // driver->sources[2].source_id = HRM_SOURCE_S4;
 
     xTaskCreate(hrm_heart_beat_task, "hrm_heart_beat_task", 4096, driver, 23, NULL);
+    xTaskCreate(hrm_battery_alert_task, "hrm_battery_alert_task", 3072, driver, 5, NULL);
 
     *hrm_handle = driver;
 
@@ -88,6 +90,32 @@ esp_err_t hrm_get_rate(hrm_handle_t hrm_handle, uint8_t* heart_rate)
     return ESP_OK;
 }
 
+esp_err_t hrm_set_battery(hrm_handle_t hrm_handle, uint8_t battery_pct, bool valid)
+{
+    heart_rate_driver_t* driver = (heart_rate_driver_t*)hrm_handle;
+
+    portENTER_CRITICAL(&driver->mux);
+    driver->battery_pct = battery_pct;
+    driver->battery_valid = valid;
+    portEXIT_CRITICAL(&driver->mux);
+
+    return ESP_OK;
+}
+
+esp_err_t hrm_get_battery(hrm_handle_t hrm_handle, uint8_t* battery_pct)
+{
+    heart_rate_driver_t* driver = (heart_rate_driver_t*)hrm_handle;
+
+    bool valid;
+
+    portENTER_CRITICAL(&driver->mux);
+    *battery_pct = driver->battery_pct;
+    valid = driver->battery_valid;
+    portEXIT_CRITICAL(&driver->mux);
+
+    return valid ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+
 static void hrm_heart_beat_task(void* param)
 {
     heart_rate_driver_t* driver = (heart_rate_driver_t*)param;
@@ -110,6 +138,33 @@ static void hrm_heart_beat_task(void* param)
             state_manager_set_component_state(driver->sm_handle, STATE_MANAGER_COMPONENT_HR, false);
 
             vTaskDelay(500 / portTICK_PERIOD_MS);
+        }
+    }
+}
+
+// The ANT+ radio is not populated in this build, so the status LED's blue
+// channel is unused at runtime.  Blink it three times a minute while the
+// heart rate strap battery is at or below HRM_BATTERY_ALERT_PCT.
+static void hrm_battery_alert_task(void* param)
+{
+    heart_rate_driver_t* driver = (heart_rate_driver_t*)param;
+
+    for (;;)
+    {
+        vTaskDelay(60000 / portTICK_PERIOD_MS);
+
+        uint8_t battery_pct;
+        if (hrm_get_battery(driver, &battery_pct) == ESP_OK && battery_pct <= HRM_BATTERY_ALERT_PCT)
+        {
+            ESP_LOGW(TAG, "heart rate strap battery low (%u%%)", battery_pct);
+
+            for (int i = 0; i < 3; i++)
+            {
+                state_manager_set_component_state(driver->sm_handle, STATE_MANAGER_COMPONENT_ALERT, true);
+                vTaskDelay(250 / portTICK_PERIOD_MS);
+                state_manager_set_component_state(driver->sm_handle, STATE_MANAGER_COMPONENT_ALERT, false);
+                vTaskDelay(250 / portTICK_PERIOD_MS);
+            }
         }
     }
 }

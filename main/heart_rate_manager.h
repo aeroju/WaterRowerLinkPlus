@@ -14,5 +14,7 @@ typedef void* hrm_handle_t;
 esp_err_t hrm_init(state_manager_handle_t sm_handle, hrm_handle_t* hrm_handle);
 esp_err_t hrm_set_rate(hrm_handle_t hrm_handle, uint8_t source, uint8_t heart_rate);
 esp_err_t hrm_get_rate(hrm_handle_t hrm_handle, uint8_t* heart_rate);
+esp_err_t hrm_set_battery(hrm_handle_t hrm_handle, uint8_t battery_pct, bool valid);
+esp_err_t hrm_get_battery(hrm_handle_t hrm_handle, uint8_t* battery_pct);
 
 #endif

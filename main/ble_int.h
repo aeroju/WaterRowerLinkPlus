@@ -153,6 +153,11 @@ typedef struct
     bool hr_connected;
     esp_gattc_char_elem_t* hr_char_elem_result;
     esp_gattc_descr_elem_t* hr_descr_elem_result;
+
+    uint16_t batt_char_handle;
+    uint16_t batt_service_start_handle;
+    uint16_t batt_service_end_handle;
+    bool batt_server_found;
 }
 ble_driver_t;
 
