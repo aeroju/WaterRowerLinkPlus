@@ -10,6 +10,7 @@ WaterRower Link+ is a bluetooth module designed for any WaterRower with the S4 m
 本仓库是 [nickbits1024/WaterRowerLinkPlus](https://github.com/nickbits1024/WaterRowerLinkPlus) 的简化改造版。
 利用 ESP32-S3 开发板自带的 USB OTG 口直连 S4 显示器，**去掉了 LM3525 电源开关芯片、USB-A 母座、面包板、按钮**，
 整机只需焊接 2 处（USB-OTG 跳线 + 一根信号线），由一个 5V UPS 电源开关统一控制开关机，非常适合上手。
+另加一块 188 数码管电量屏 + 配套开漏式电子开关，信号线挂在开发板 3.3V 轨上，开机即可直读电池剩余电量。
 
 ## 配件清单
 
@@ -22,6 +23,8 @@ WaterRower Link+ is a bluetooth module designed for any WaterRower with the S4 m
 | USB-C 公转 USB-A 母转接头 | 手机 OTG 转接头即可（USB 2.0 / 3.x 均可） |
 | 3.5mm 三段插头（TRS）×1 | 接 S4 心率输入口 |
 | 10K 电阻 ×1 | 心率脉冲信号串联限流 |
+| 188 数码管电量显示模块 ×1 | 开机直读 18650 剩余电量百分比；按电压估算，节数规格需与 UPS 电池接法匹配 |
+| 开漏式电子开关 ×1 | 电量屏配套；信号脚接开发板 3.3V 脚，随整机通断 |
 | 杜邦线若干 | 供电 + 心率信号 |
 
 ## 接线方式
@@ -34,8 +37,11 @@ WaterRower Link+ is a bluetooth module designed for any WaterRower with the S4 m
    [焊桥: USB-OTG] │ "USB" Type-C 口 ──► C转A转接头 ──► S4 原装USB线 │
                     │                                 (供电 + D+/D-)  │
                     │ GPIO15 ──[10K]──► 3.5mm 中间段(Ring)           │
+                    │ 3.3V 脚 ──► 开漏开关信号脚                     │
                     └────────────────────────────────────────────────┘
                                       3.5mm ──► S4 心率输入口（Tip/Sleeve 不接）
+
+  UPS 电池 ──► 188 电量屏（显示百分比），回路经开漏开关通断 ◄── 信号来自开发板 3.3V
 ```
 
 | 连接 | 说明 |
@@ -43,11 +49,13 @@ WaterRower Link+ is a bluetooth module designed for any WaterRower with the S4 m
 | UPS 5V/GND → 开发板 5V/G | 整机供电；开关控制开关机，S4 随开发板同时上电 |
 | 开发板 "USB" Type-C 口 → C转A转接头 → S4 | **先焊桥 "USB-OTG" 跳线**（短接该口 VBUS 上的二极管），5V 才能对外输出给 S4；D+/D− 板内直连 GPIO20/19，无需飞线 |
 | GPIO15 → 10K → 3.5mm Ring（中间段） | 心率脉冲输出到 S4 屏幕；地回路走 USB 线，尖端(Tip)和根部(Sleeve) 悬空不接 |
+| 开发板 3.3V 脚 → 开漏开关信号脚 | 3.3V 轨随整机通断：开机屏亮显示电量，关机屏灭、电池不额外耗电 |
 
 **注意事项**
 - USB 的 D−/D+ 在 ESP32-S3 上**固定为 GPIO19/GPIO20**（芯片内部直连 USB PHY），不可改到其它引脚
 - 焊桥后 "USB" 口**永远不要插电脑或充电器**（会与 UPS 5V 直连冲突）；刷机/看日志用另一个 "COM" 口
 - S4 与 ESP32 通过 USB 线共地，3.5mm 只需一根信号线
+- 188 屏按电池电压估算电量：划船带载时读数会略偏低、静置后回升，属正常现象
 
 ## 代码改造（相对上游）
 
@@ -71,7 +79,7 @@ idf.py -p /dev/cu.usbserial-XXXX build flash monitor
 
 ## 使用流程
 
-1. 拨动开关开机 → RGB 灯红绿蓝白扫过（自检）→ S4 屏幕亮起 → 绿灯常亮（S4 数据通道就绪）
+1. 拨动开关开机 → 188 屏亮起显示电池剩余电量 → RGB 灯红绿蓝白扫过（自检）→ S4 屏幕亮起 → 绿灯常亮（S4 数据通道就绪）
 2. 手机打开 WaterRower Connect 搜索 **"S4 01"** 连接（Zwift 等 FTMS App 同样可用）
 3. 佩戴蓝牙心率带 → S4 屏幕显示心率，RGB 灯随心跳闪红
 4. 划船数据实时同步到 App
