@@ -67,6 +67,7 @@ WaterRower Link+ is a bluetooth module designed for any WaterRower with the S4 m
 | `main/ble.c` + `main/ble_int.h` | 广播名改为 **"S4 01"**（官方 ComModule 命名格式，新版官方 App 只认此格式）；FTMS(0x1826) 加入服务 UUID 列表；广播间隔 5s → 200ms |
 | `main/state_manager.c` + `main/state_manager_int.h` | RGB 灯定为 GPIO48；新增开机彩色自检（红→绿→蓝→白） |
 | `main/heart_rate_manager.c/.h` + `main/ble.c` + `main/state_manager.h` | 新增心率带电量读取（BLE 电池服务 0x180F）：每次连接读一次电量百分比，≤5% 时蓝灯每分钟 3 连闪告警（阈值 `HRM_BATTERY_ALERT_PCT`） |
+| `main/ble.c` + `main/ble_int.h` | 心率带连接自愈：连接发起失败立即复位重扫（修复偶发“开机后 S4 无心率、断电重启才恢复”的根因）；服务发现失败主动断开重连；看门狗兜底——连接后 30s 无 GATT 活动自动断开重扫 |
 | `sdkconfig` | 适配 ESP-IDF v5.4.4 重新生成 |
 
 ## 烧录

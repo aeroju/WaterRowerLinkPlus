@@ -1,5 +1,13 @@
 #define BLE_NOTIFY_TASKS_MAX        10
 
+// Heart rate strap connection watchdog: drop and rescan a connected strap
+// that has shown no GATT activity (connect event, CCC write, notification)
+// for this long.  Long enough to cover connect + service discovery +
+// subscribe (~12s worst case observed), short enough that a wedged session
+// recovers within about half a minute instead of sitting silent until the
+// next power cycle.
+#define HR_NOTIFY_STALL_TIMEOUT_MS  30000
+
 // Advertising interval in 0.625ms units.  200ms so phone apps discover the
 // device within their (usually short) scan windows.  Power switch controls
 // uptime, so the extra advertising current is irrelevant.
@@ -158,6 +166,9 @@ typedef struct
     uint16_t batt_service_start_handle;
     uint16_t batt_service_end_handle;
     bool batt_server_found;
+
+    int64_t hr_last_activity_us;
+    portMUX_TYPE hr_mux;
 }
 ble_driver_t;
 

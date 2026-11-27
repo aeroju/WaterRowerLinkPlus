@@ -307,6 +307,38 @@ static const esp_gatts_attr_db_t gatt_hr_db[HR_IDX_NB] =
         GATTS_DEMO_CHAR_VAL_LEN_MAX, 0, NULL}},
 };
 
+static void hr_watchdog_task(void* param);
+
+// Reset the heart rate strap connection state so a new scan can start.
+static void hr_reset_connection(ble_driver_t* driver)
+{
+    driver->hr_connected = false;
+    driver->hr_server_found = false;
+    driver->batt_server_found = false;
+    driver->batt_char_handle = 0;
+    hrm_set_battery(driver->hrm_handle, 0, false);
+}
+
+// Record a sign of life from the strap (connect attempt, connect event,
+// CCC write, or heart rate notification) for the watchdog.
+static void hr_mark_activity(ble_driver_t* driver)
+{
+    portENTER_CRITICAL(&driver->hr_mux);
+    driver->hr_last_activity_us = esp_timer_get_time();
+    portEXIT_CRITICAL(&driver->hr_mux);
+}
+
+static int64_t hr_get_last_activity(ble_driver_t* driver)
+{
+    int64_t ts;
+
+    portENTER_CRITICAL(&driver->hr_mux);
+    ts = driver->hr_last_activity_us;
+    portEXIT_CRITICAL(&driver->hr_mux);
+
+    return ts;
+}
+
 static void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t* param)
 {
     ble_driver_t* driver = ble_handler_driver;
@@ -435,6 +467,9 @@ static void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param
                             esp_log_buffer_hex(TAG, driver->hr_remote_bda, sizeof(esp_bd_addr_t));
 
                             esp_ble_gap_stop_scanning();
+                            // Timestamp the attempt so the watchdog also
+                            // covers an open that never produces any event.
+                            hr_mark_activity(driver);
                             esp_ble_gattc_open(driver->hr_gattc_if, scan_result->scan_rst.bda, scan_result->scan_rst.ble_addr_type, true);
                         }
                     }
@@ -966,6 +1001,7 @@ static void gattc_profile_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_
             {
                 driver->hr_conn_id = param->connect.conn_id;
                 ESP_LOGI(TAG, "hr device connected");
+                hr_mark_activity(driver);
 
                 esp_err_t mtu_ret = esp_ble_gattc_send_mtu_req(gattc_if, param->connect.conn_id);
                 if (mtu_ret)
@@ -978,7 +1014,14 @@ static void gattc_profile_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_
         case ESP_GATTC_OPEN_EVT:
             if (param->open.status != ESP_GATT_OK)
             {
-                ESP_LOGE(TAG, "open failed, status %d", param->open.status);
+                // The connect attempt failed (e.g. another central such as a
+                // phone or watch grabbed the strap in the race window, or the
+                // controller was busy).  hr_connected is already latched true
+                // and scanning is stopped, so without recovery here the
+                // system would sit without heart rate until power cycle.
+                ESP_LOGE(TAG, "open failed, status %d, recovering", param->open.status);
+                hr_reset_connection(driver);
+                esp_ble_gap_start_scanning(30);
                 break;
             }
             ESP_LOGI(TAG, "open success");
@@ -986,7 +1029,10 @@ static void gattc_profile_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_
         case ESP_GATTC_DIS_SRVC_CMPL_EVT:
             if (param->dis_srvc_cmpl.status != ESP_GATT_OK)
             {
-                ESP_LOGE(TAG, "discover service failed, status %d", param->dis_srvc_cmpl.status);
+                ESP_LOGE(TAG, "discover service failed, status %d, recovering", param->dis_srvc_cmpl.status);
+                // Drop the connection; the disconnect handler resets state
+                // and rescans (the watchdog backstops a missing event).
+                esp_ble_gattc_close(gattc_if, param->dis_srvc_cmpl.conn_id);
                 break;
             }
             ESP_LOGI(TAG, "discover service complete conn_id %d", param->dis_srvc_cmpl.conn_id);
@@ -1205,6 +1251,9 @@ static void gattc_profile_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_
         case ESP_GATTC_NOTIFY_EVT:
             if (param->notify.handle == driver->hr_char_handle)
             {
+                // Any notification from the strap counts as link activity
+                // for the watchdog.
+                hr_mark_activity(driver);
                 //esp_log_buffer_hex(TAG, param->notify.value, param->notify.value_len);
                 if (param->notify.value_len >= 2)
                 {
@@ -1253,6 +1302,9 @@ static void gattc_profile_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_
                 break;
             }
             ESP_LOGI(TAG, "write descr success ");
+            // Heart rate notifications should start right after the CCC
+            // write succeeds; treat it as strap activity for the watchdog.
+            hr_mark_activity(driver);
             break;
         case ESP_GATTC_SRVC_CHG_EVT:
         {
@@ -1279,11 +1331,7 @@ static void gattc_profile_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_
                 driver->hr_conn_id == param->disconnect.conn_id && 
                 memcmp(driver->hr_remote_bda, param->disconnect.remote_bda, sizeof(esp_bd_addr_t)) == 0)
             {
-                driver->hr_connected = false;
-                driver->hr_server_found = false;
-                driver->batt_server_found = false;
-                driver->batt_char_handle = 0;
-                hrm_set_battery(driver->hrm_handle, 0, false);
+                hr_reset_connection(driver);
                 ESP_LOGI(TAG, "restarting hr scan...");
                 esp_ble_gap_start_scanning(30);
             }
@@ -1293,6 +1341,38 @@ static void gattc_profile_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_
     }
 }
 
+
+// Backstop for every heart rate GATT client failure path: a connected strap
+// that has gone completely silent (failed CCC subscribe write, wedged link,
+// ...) is dropped and rescanned instead of leaving the system without heart
+// rate until the next power cycle.
+static void hr_watchdog_task(void* param)
+{
+    ble_driver_t* driver = (ble_driver_t*)param;
+
+    for (;;)
+    {
+        vTaskDelay(5000 / portTICK_PERIOD_MS);
+
+        if (!driver->hr_connected)
+        {
+            continue;
+        }
+
+        int64_t stall_us = esp_timer_get_time() - hr_get_last_activity(driver);
+        if (stall_us > (int64_t)HR_NOTIFY_STALL_TIMEOUT_MS * 1000)
+        {
+            ESP_LOGW(TAG, "heart rate strap silent for %lld ms, reconnecting", stall_us / 1000);
+
+            esp_ble_gattc_close(driver->hr_gattc_if, driver->hr_conn_id);
+
+            // Reset and rescan directly; the disconnect event handler is
+            // idempotent with this and covers a close that produces no event.
+            hr_reset_connection(driver);
+            esp_ble_gap_start_scanning(30);
+        }
+    }
+}
 
 esp_err_t ble_init(hrm_handle_t hrm_handle, s4_handle_t s4_handle, ble_handle_t* ble_handle)
 {
@@ -1310,6 +1390,7 @@ esp_err_t ble_init(hrm_handle_t hrm_handle, s4_handle_t s4_handle, ble_handle_t*
 
     driver->hrm_handle = hrm_handle;
     driver->s4_handle = s4_handle;
+    portMUX_INITIALIZE(&driver->hr_mux);
 
     esp_bt_controller_config_t bt_cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_bt_controller_init(&bt_cfg));
@@ -1325,6 +1406,8 @@ esp_err_t ble_init(hrm_handle_t hrm_handle, s4_handle_t s4_handle, ble_handle_t*
 
     ESP_ERROR_CHECK(esp_ble_gatts_app_register(WATERROWER_SERVER_APP_ID));
     ESP_ERROR_CHECK(esp_ble_gattc_app_register(WATERROWER_CLIENT_APP_ID));
+
+    xTaskCreate(hr_watchdog_task, "hr_watchdog_task", 3072, driver, 5, NULL);
 
     *ble_handle = driver;
 
