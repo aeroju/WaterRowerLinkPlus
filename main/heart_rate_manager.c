@@ -12,7 +12,6 @@
 
 #define TAG "hrm"
 
-static void hrm_heart_beat_task(void* param);
 static void hrm_battery_alert_task(void* param);
 
 esp_err_t hrm_init(state_manager_handle_t sm_handle, hrm_handle_t* hrm_handle)
@@ -26,7 +25,6 @@ esp_err_t hrm_init(state_manager_handle_t sm_handle, hrm_handle_t* hrm_handle)
     // driver->sources[1].source_id = HRM_SOURCE_BLE;
     // driver->sources[2].source_id = HRM_SOURCE_S4;
 
-    xTaskCreate(hrm_heart_beat_task, "hrm_heart_beat_task", 4096, driver, 23, NULL);
     xTaskCreate(hrm_battery_alert_task, "hrm_battery_alert_task", 3072, driver, 5, NULL);
 
     *hrm_handle = driver;
@@ -116,35 +114,9 @@ esp_err_t hrm_get_battery(hrm_handle_t hrm_handle, uint8_t* battery_pct)
     return valid ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
-static void hrm_heart_beat_task(void* param)
-{
-    heart_rate_driver_t* driver = (heart_rate_driver_t*)param;
-
-    for (;;) 
-    {
-        uint8_t hr;
-        if (hrm_get_rate(driver, &hr) == ESP_OK && hr > 0)
-        {
-            uint16_t hr_period = 60000 / hr;
-
-            vTaskDelay(hr_period / 2 / portTICK_PERIOD_MS);
-            state_manager_set_component_state(driver->sm_handle, STATE_MANAGER_COMPONENT_HR, true);
-            
-            vTaskDelay(hr_period / 2 / portTICK_PERIOD_MS);
-            state_manager_set_component_state(driver->sm_handle, STATE_MANAGER_COMPONENT_HR, false);
-        }
-        else
-        {
-            state_manager_set_component_state(driver->sm_handle, STATE_MANAGER_COMPONENT_HR, false);
-
-            vTaskDelay(500 / portTICK_PERIOD_MS);
-        }
-    }
-}
-
-// The ANT+ radio is not populated in this build, so the status LED's blue
-// channel is unused at runtime.  Blink it three times a minute while the
-// heart rate strap battery is at or below HRM_BATTERY_ALERT_PCT.
+// The status LED stays dark during normal operation; the only runtime use is
+// the low-battery warning.  Blink blue three times a minute while the heart
+// rate strap battery is at or below HRM_BATTERY_ALERT_PCT.
 static void hrm_battery_alert_task(void* param)
 {
     heart_rate_driver_t* driver = (heart_rate_driver_t*)param;

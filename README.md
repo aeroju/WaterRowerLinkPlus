@@ -65,7 +65,7 @@ WaterRower Link+ is a bluetooth module designed for any WaterRower with the S4 m
 | `main/s4_int.h` | 心率脉冲输出 GPIO14 → **GPIO15**；GPIO8（原 LM3525 控制）/ GPIO10（原按钮）闲置；新增枚举竞态兜底（S4 先于固件就绪时主动查询设备列表） |
 | `main/main.c` + `main/CMakeLists.txt` | 移除 ANT+ 模块驱动（无此硬件，释放 GPIO15/16/17/18） |
 | `main/ble.c` + `main/ble_int.h` | 广播名改为 **"S4 01"**（官方 ComModule 命名格式，新版官方 App 只认此格式）；FTMS(0x1826) 加入服务 UUID 列表；广播间隔 5s → 200ms |
-| `main/state_manager.c` + `main/state_manager_int.h` | RGB 灯定为 GPIO48；新增开机彩色自检（红→绿→蓝→白） |
+| `main/state_manager.c` + `main/state_manager_int.h` | RGB 灯定为 GPIO48；开机彩色自检（红→绿→蓝→白）；亮度 50%（`STATE_LED_BRIGHTNESS_PCT` 可调）；**正常运行时熄灭**，仅自检和告警亮灯 |
 | `main/heart_rate_manager.c/.h` + `main/ble.c` + `main/state_manager.h` | 新增心率带电量读取（BLE 电池服务 0x180F）：每次连接读一次电量百分比，≤5% 时蓝灯每分钟 3 连闪告警（阈值 `HRM_BATTERY_ALERT_PCT`） |
 | `main/ble.c` + `main/ble_int.h` | 心率带连接自愈：连接发起失败立即复位重扫（修复偶发“开机后 S4 无心率、断电重启才恢复”的根因）；服务发现失败主动断开重连；看门狗兜底——连接后 30s 无 GATT 活动自动断开重扫 |
 | `sdkconfig` | 适配 ESP-IDF v5.4.4 重新生成 |
@@ -81,21 +81,19 @@ idf.py -p /dev/cu.usbserial-XXXX build flash monitor
 
 ## 使用流程
 
-1. 拨动开关开机 → 188 屏亮起显示电池剩余电量 → RGB 灯红绿蓝白扫过（自检）→ S4 屏幕亮起 → 绿灯常亮（S4 数据通道就绪）
+1. 拨动开关开机 → 188 屏亮起显示电池剩余电量 → RGB 灯红绿蓝白扫过（自检）→ 自检结束熄灭 → S4 屏幕亮起
 2. 手机打开 WaterRower Connect 搜索 **"S4 01"** 连接（Zwift 等 FTMS App 同样可用）
-3. 佩戴蓝牙心率带 → S4 屏幕显示心率，RGB 灯随心跳闪红；**若心率带电量 ≤5%，蓝灯每分钟 3 连闪提醒充电**
+3. 佩戴蓝牙心率带 → S4 屏幕显示心率；**若心率带电量 ≤5%，蓝灯每分钟 3 连闪提醒充电**
 4. 划船数据实时同步到 App
 5. 用完拨开关关机（无任何 flash 写入，随时断电安全）
 
-**LED 指示一览（此版本）**
+**LED 指示一览（此版本，亮度 50%）**
 
 | 现象 | 含义 |
 |---|---|
 | 开机红→绿→蓝→白扫过 | 自检 |
-| 绿色常亮 | S4 已连接就绪 |
-| 红色随心跳闪 | 正在接收心率数据 |
-| 划船时黄绿色脉动 | 绿色常亮 + 红色心跳闪的叠加 |
 | 蓝色每分钟 3 连闪 | 心率带电量 ≤5%，请充电 |
+| 其余时间不亮 | 正常运行 |
 
 ---
 

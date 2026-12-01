@@ -11,6 +11,30 @@
 
 #define TAG "state_manager"
 
+// Set the status LED to the given colour at STATE_LED_BRIGHTNESS_PCT.
+// Identical colours are skipped so status bookkeeping that does not change
+// what is visible does not touch the RMT peripheral.
+static void state_led_set(state_manager_driver_t* driver, uint8_t red, uint8_t green, uint8_t blue)
+{
+    red = (uint32_t)red * STATE_LED_BRIGHTNESS_PCT / 100;
+    green = (uint32_t)green * STATE_LED_BRIGHTNESS_PCT / 100;
+    blue = (uint32_t)blue * STATE_LED_BRIGHTNESS_PCT / 100;
+
+    if (red == driver->led_red && green == driver->led_green && blue == driver->led_blue)
+    {
+        return;
+    }
+
+    driver->led_red = red;
+    driver->led_green = green;
+    driver->led_blue = blue;
+
+    ESP_LOGI(TAG, "led r: %u g: %u b: %u", red, green, blue);
+
+    ESP_ERROR_CHECK(driver->led_strip->set_pixel(driver->led_strip, 0, red, green, blue));
+    ESP_ERROR_CHECK(driver->led_strip->refresh(driver->led_strip, 100));
+}
+
 esp_err_t state_manager_init(state_manager_handle_t* sm_handle)
 {
     *sm_handle = NULL;
@@ -36,12 +60,10 @@ esp_err_t state_manager_init(state_manager_handle_t* sm_handle)
         };
         for (int i = 0; i < 4; i++)
         {
-            ESP_ERROR_CHECK(driver->led_strip->set_pixel(driver->led_strip, 0, sweep[i].r, sweep[i].g, sweep[i].b));
-            ESP_ERROR_CHECK(driver->led_strip->refresh(driver->led_strip, 100));
+            state_led_set(driver, sweep[i].r, sweep[i].g, sweep[i].b);
             vTaskDelay(400 / portTICK_PERIOD_MS);
         }
-        ESP_ERROR_CHECK(driver->led_strip->set_pixel(driver->led_strip, 0, 0, 0, 0));
-        ESP_ERROR_CHECK(driver->led_strip->refresh(driver->led_strip, 100));
+        state_led_set(driver, 0, 0, 0);
     }
 
     *sm_handle = driver;
@@ -71,33 +93,13 @@ esp_err_t state_manager_set_component_state(state_manager_handle_t* sm_handle, u
 
     if (old_state != new_state)
     {
-        uint8_t red = 0, green = 0, blue = 0;
-
-        bool hr = (new_state & STATE_MANAGER_COMPONENT_HR) != 0;
-        bool s4 = (new_state & STATE_MANAGER_COMPONENT_S4) != 0;
-        bool ant = (new_state & STATE_MANAGER_COMPONENT_ANT) != 0;
+        // Normal-operation status (S4/HR/ANT) is tracked but deliberately
+        // not shown: the LED stays dark while the bridge is working, so a
+        // lit LED always means boot self-test or a fault (e.g. low strap
+        // battery).  Only the alert channel is rendered.
         bool alert = (new_state & STATE_MANAGER_COMPONENT_ALERT) != 0;
 
-        if (hr && s4 && ant)
-        {
-            red = 255;
-            green = 255;
-            blue = 255;
-        }
-        else
-        {
-            red = hr ? 128 : 0;
-            green = s4 ? 128 : 0;
-            blue = ant ? 128 : (alert ? 255 : 0);
-        }
-
-        if (old_state != new_state)
-        {
-            ESP_LOGI(TAG, "led r: %u g: %u b: %u", red, green, blue);
-
-            ESP_ERROR_CHECK(driver->led_strip->set_pixel(driver->led_strip, 0, red, green, blue));
-            ESP_ERROR_CHECK(driver->led_strip->refresh(driver->led_strip, 100));
-        }
+        state_led_set(driver, 0, 0, alert ? 255 : 0);
     }
 
     return ESP_OK;
